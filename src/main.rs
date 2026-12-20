@@ -1,4 +1,5 @@
 mod config;
+mod export;
 mod migrate;
 mod pattern;
 mod pe;
@@ -8,6 +9,7 @@ mod tests;
 
 use clap::{Parser, Subcommand};
 use config::{fmt_signed_hex, parse_hex_or_dec, SigEntry, SigFile};
+use export::{module_name_from_path, write_ida_script, write_x64dbg_labels};
 use migrate::{migrate_entry, ExecIndex, MigrationStatus};
 use pattern::{Pattern, SigFormat};
 use pe::PeImage;
@@ -65,6 +67,12 @@ enum Command {
     Check {
         pe: PathBuf,
         sigs: PathBuf,
+        /// Write resolved labels as an IDAPython script
+        #[arg(long)]
+        ida: Option<PathBuf>,
+        /// Write resolved labels as an x64dbg database JSON
+        #[arg(long)]
+        x64dbg: Option<PathBuf>,
     },
     /// Migrate signatures from an older PE build to a newer build
     Migrate {
@@ -74,6 +82,12 @@ enum Command {
         /// Write updated TOML to this path
         #[arg(long)]
         write: Option<PathBuf>,
+        /// Write resolved labels as an IDAPython script
+        #[arg(long)]
+        ida: Option<PathBuf>,
+        /// Write resolved labels as an x64dbg database JSON
+        #[arg(long)]
+        x64dbg: Option<PathBuf>,
         #[arg(long, value_enum)]
         fmt: Option<SigFormat>,
         #[arg(long, default_value_t = 0.60)]
@@ -256,7 +270,12 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
             })
         }
 
-        Command::Check { pe, sigs } => {
+        Command::Check {
+            pe,
+            sigs,
+            ida,
+            x64dbg,
+        } => {
             let img = PeImage::load(&pe)?;
             let cfg = SigFile::load(&sigs)?;
             let default_secs = img.target_sections(None)?;
@@ -273,6 +292,7 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
             }
 
             let mut rows = Vec::with_capacity(cfg.sig.len());
+            let mut resolved: Vec<(u32, String)> = Vec::new();
             let (mut ok, mut dup, mut miss) = (0usize, 0usize, 0usize);
             let name_w = cfg.sig.iter().map(|s| s.name.len()).max().unwrap_or(10).clamp(6, 36);
 
@@ -307,6 +327,7 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
                     1 => {
                         ok += 1;
                         let h = &hits[0];
+                        resolved.push((h.rva, entry.name.clone()));
                         let delta = declared.map(|d| fmt_signed_hex(h.rva as i64 - d as i64));
                         if !json {
                             let dstr = delta.as_deref().unwrap_or("");
@@ -377,6 +398,19 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
                 }
             }
 
+            if let Some(p) = &ida {
+                write_ida_script(p, &resolved)?;
+                if !json {
+                    println!("{}", pal.dim(&format!("wrote {}", p.display())));
+                }
+            }
+            if let Some(p) = &x64dbg {
+                write_x64dbg_labels(p, &module_name_from_path(&pe), &resolved)?;
+                if !json {
+                    println!("{}", pal.dim(&format!("wrote {}", p.display())));
+                }
+            }
+
             if json {
                 let obj = serde_json::json!({
                     "summary": { "ok": ok, "dup": dup, "miss": miss, "total": cfg.sig.len() },
@@ -405,6 +439,8 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
             new_pe,
             sigs,
             write,
+            ida,
+            x64dbg,
             fmt,
             min_score,
             min_bytes,
@@ -443,6 +479,7 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
 
             let (mut ok, mut fixed, mut check, mut lost) = (0usize, 0usize, 0usize, 0usize);
             let mut rows = Vec::with_capacity(cfg.sig.len());
+            let mut resolved: Vec<(u32, String)> = Vec::new();
             let name_w = cfg.sig.iter().map(|s| s.name.len()).max().unwrap_or(10).clamp(6, 36);
 
             for entry in &mut cfg.sig {
@@ -476,6 +513,7 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
                         ok += 1;
                         if let Some(nr) = out.new_rva {
                             entry.rva = Some(format!("0x{nr:X}"));
+                            resolved.push((nr, entry.name.clone()));
                         }
                         if !json {
                             println!(
@@ -493,6 +531,7 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
                         fixed += 1;
                         if let Some(nr) = out.new_rva {
                             entry.rva = Some(format!("0x{nr:X}"));
+                            resolved.push((nr, entry.name.clone()));
                         }
                         if let Some(np) = &out.new_pattern {
                             entry.pattern = np.clone();
@@ -587,6 +626,18 @@ fn run(cmd: Command, json: bool, pal: &Palette) -> Result<ExitCode, String> {
                 cfg.save(out_path)?;
                 if !json {
                     println!("{}", pal.dim(&format!("wrote {}", out_path.display())));
+                }
+            }
+            if let Some(p) = &ida {
+                write_ida_script(p, &resolved)?;
+                if !json {
+                    println!("{}", pal.dim(&format!("wrote {}", p.display())));
+                }
+            }
+            if let Some(p) = &x64dbg {
+                write_x64dbg_labels(p, &module_name_from_path(&new_pe), &resolved)?;
+                if !json {
+                    println!("{}", pal.dim(&format!("wrote {}", p.display())));
                 }
             }
 

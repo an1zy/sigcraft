@@ -306,6 +306,7 @@ pub fn migrate_entry(
     top_keys.sort_by(|a, b| b.1.total_cmp(&a.1));
     top_keys.truncate(MAX_CANDIDATES);
 
+    let old_is_entry = old_pe.is_func_entry(old_rva);
     let mut scored: Vec<Candidate> = Vec::new();
     let old_total_exec = old_pe.exec_sections().map(|s| s.mapped_size()).sum::<usize>().max(1) as f64;
     let new_total_exec = new_idx.sections.iter().map(|s| s.mapped_size()).sum::<usize>().max(1) as f64;
@@ -316,18 +317,41 @@ pub fn migrate_entry(
         if ti >= st.tokens.len() || ti >= st.rvas.len() {
             continue;
         }
-        let cand_rva = st.rvas[ti];
-        let tok_sim = window_similarity(&old_tokens, &st.tokens[ti..]);
+        let mut cand_rva = st.rvas[ti];
+        let mut cand_ti = ti;
+        if old_is_entry {
+            if let Some((fn_begin, _)) = new_idx.pe.function_bounds(cand_rva) {
+                if cand_rva != fn_begin && cand_rva.saturating_sub(fn_begin) <= 12 {
+                    if let Some((nsi, nti)) = new_idx.locate_stream_pos(fn_begin) {
+                        if nsi == si as usize {
+                            let snapped_sim =
+                                window_similarity(&old_tokens, &new_idx.streams[nsi].tokens[nti..]);
+                            let raw_sim = window_similarity(&old_tokens, &st.tokens[ti..]);
+                            if snapped_sim + 0.05 >= raw_sim {
+                                cand_rva = fn_begin;
+                                cand_ti = nti;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let tok_sim = window_similarity(&old_tokens, &st.tokens[cand_ti..]);
         let str_hits = count_shared_strings(&old_strings, new_idx.pe, cand_rva);
         let str_bonus = if old_strings.is_empty() {
             0.0
         } else {
             0.22 * (str_hits as f64 / old_strings.len() as f64)
         };
+        let entry_bonus = if old_is_entry && new_idx.pe.is_func_entry(cand_rva) {
+            0.04
+        } else {
+            0.0
+        };
         let pos_old = (old_rva as f64 / old_total_exec).clamp(0.0, 1.0);
         let pos_new = (cand_rva as f64 / new_total_exec).clamp(0.0, 1.0);
         let pos_bonus = 0.03 * (1.0 - (pos_old - pos_new).abs());
-        let score = (tok_sim * 0.90 + str_bonus + pos_bonus).min(1.0);
+        let score = (tok_sim * 0.88 + str_bonus + entry_bonus + pos_bonus).min(1.0);
 
         scored.push(Candidate {
             rva: cand_rva,
@@ -375,17 +399,22 @@ pub fn migrate_entry(
 
     if best.score >= min_score && (runner_up_gap >= 0.04 || best.score >= 0.92) {
         if let Some(pat_str) = new_pat_str {
+            let pdata_tag = if old_is_entry && new_idx.pe.is_func_entry(best.rva) {
+                ", .pdata"
+            } else {
+                ""
+            };
             let reason = if new_hits.len() > 1 {
                 let cnt = if new_hits.len() >= 32 {
                     "32+".to_string()
                 } else {
                     new_hits.len().to_string()
                 };
-                format!("was DUP ({cnt}), relocated via skeleton")
+                format!("was DUP ({cnt}), relocated via skeleton{pdata_tag}")
             } else if best.str_hits > 0 {
-                format!("relocated (str anchors: {})", best.str_hits)
+                format!("relocated (str anchors: {}{pdata_tag})", best.str_hits)
             } else {
-                "relocated via opcode skeleton".to_string()
+                format!("relocated via opcode skeleton{pdata_tag}")
             };
             return MigrationOutcome {
                 status: MigrationStatus::Fixed,

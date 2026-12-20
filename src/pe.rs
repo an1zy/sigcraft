@@ -45,6 +45,8 @@ pub struct PeImage {
     pub image_base: u64,
     pub sections: Vec<Section>,
     pub relocs: HashSet<u32>,
+    /// Sorted PE64 `.pdata` RUNTIME_FUNCTION ranges `(begin_rva, end_rva)`.
+    pub functions: Vec<(u32, u32)>,
     pub exports: Vec<ExportSym>,
 }
 
@@ -84,6 +86,14 @@ impl PeImage {
             .optional_header
             .and_then(|oh| oh.data_directories.get_base_relocation_table().copied())
             .filter(|dd| dd.virtual_address != 0 && dd.size >= 8);
+        let pdata_dir = if is_64 {
+            pe.header
+                .optional_header
+                .and_then(|oh| oh.data_directories.get_exception_table().copied())
+                .filter(|dd| dd.virtual_address != 0 && dd.size >= 12)
+        } else {
+            None
+        };
 
         let mut exports = Vec::new();
         for exp in &pe.exports {
@@ -107,11 +117,15 @@ impl PeImage {
             image_base,
             sections,
             relocs: HashSet::new(),
+            functions: Vec::new(),
             exports,
         };
 
         if let Some(dd) = reloc_dir {
             img.parse_relocs(dd.virtual_address, dd.size as usize);
+        }
+        if let Some(dd) = pdata_dir {
+            img.parse_pdata(dd.virtual_address, dd.size as usize);
         }
 
         Ok(img)
@@ -192,6 +206,26 @@ impl PeImage {
         (start_rva..start_rva.saturating_add(len)).any(|r| self.relocs.contains(&r))
     }
 
+    pub fn function_bounds(&self, rva: u32) -> Option<(u32, u32)> {
+        if self.functions.is_empty() {
+            return None;
+        }
+        let idx = self.functions.partition_point(|&(b, _)| b <= rva);
+        if idx == 0 {
+            return None;
+        }
+        let (begin, end) = self.functions[idx - 1];
+        if rva >= begin && rva < end {
+            Some((begin, end))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_func_entry(&self, rva: u32) -> bool {
+        self.function_bounds(rva).is_some_and(|(b, _)| b == rva)
+    }
+
     /// Reads a printable ASCII or UTF-16LE string at `rva` (non-executable sections only).
     pub fn read_string_at(&self, rva: u32, min_len: usize, max_len: usize) -> Option<String> {
         let sec = self.section_for_rva(rva)?;
@@ -268,6 +302,24 @@ impl PeImage {
             off += block_size;
         }
         self.relocs.extend(parsed);
+    }
+
+    fn parse_pdata(&mut self, dir_rva: u32, dir_size: usize) {
+        let Some(data) = self.read_rva(dir_rva, dir_size) else {
+            return;
+        };
+        let mut funcs = Vec::with_capacity(data.len() / 12);
+        for chunk in data.chunks_exact(12) {
+            let begin = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let end = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            if begin != 0 && end > begin && self.section_for_rva(begin).is_some_and(|s| s.executable)
+            {
+                funcs.push((begin, end));
+            }
+        }
+        funcs.sort_unstable_by_key(|&(b, e)| (b, e));
+        funcs.dedup();
+        self.functions = funcs;
     }
 }
 

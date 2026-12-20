@@ -1,6 +1,6 @@
 [package]
 name = "sigcraft"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "PE signature checker, generator, and cross-build migrator"
 license = "MIT"

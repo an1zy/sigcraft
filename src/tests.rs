@@ -1,10 +1,21 @@
+use crate::export::{write_ida_script, write_x64dbg_labels};
 use crate::migrate::{migrate_entry, ExecIndex, MigrationStatus};
 use crate::pattern::{Pattern, SigFormat};
 use crate::pe::PeImage;
 use crate::sigmake::{generate_signature, MakeOptions};
 
-/// Minimal valid PE64 builder with `.text` (RVA 0x1000), `.rdata` (RVA 0x2000), `.reloc` (RVA 0x3000).
+/// Minimal valid PE64 builder with `.text` (RVA 0x1000), `.rdata` (RVA 0x2000),
+/// `.reloc` (RVA 0x3000), and `.pdata` (RVA 0x4000).
 fn build_pe64(text: &[u8], rdata: &[u8], reloc_rvas: &[u32]) -> Vec<u8> {
+    build_pe64_ex(text, rdata, reloc_rvas, &[])
+}
+
+fn build_pe64_ex(
+    text: &[u8],
+    rdata: &[u8],
+    reloc_rvas: &[u32],
+    pdata_funcs: &[(u32, u32)],
+) -> Vec<u8> {
     let mut reloc = Vec::new();
     if !reloc_rvas.is_empty() {
         // Single relocation block covering page 0x1000.
@@ -23,13 +34,22 @@ fn build_pe64(text: &[u8], rdata: &[u8], reloc_rvas: &[u32]) -> Vec<u8> {
         }
     }
 
+    let mut pdata = Vec::with_capacity(pdata_funcs.len() * 12);
+    for &(begin, end) in pdata_funcs {
+        pdata.extend_from_slice(&begin.to_le_bytes());
+        pdata.extend_from_slice(&end.to_le_bytes());
+        pdata.extend_from_slice(&0x2000u32.to_le_bytes()); // dummy unwind info RVA
+    }
+
     let text_raw = 0x400usize;
     let text_size = align_up(text.len().max(1), 0x200);
     let rdata_raw = text_raw + text_size;
     let rdata_size = align_up(rdata.len().max(1), 0x200);
     let reloc_raw = rdata_raw + rdata_size;
     let reloc_size = align_up(reloc.len().max(1), 0x200);
-    let total = reloc_raw + reloc_size;
+    let pdata_raw = reloc_raw + reloc_size;
+    let pdata_size = align_up(pdata.len().max(1), 0x200);
+    let total = pdata_raw + pdata_size;
 
     let mut img = vec![0u8; total];
 
@@ -42,7 +62,7 @@ fn build_pe64(text: &[u8], rdata: &[u8], reloc_rvas: &[u32]) -> Vec<u8> {
     img[pe..pe + 4].copy_from_slice(b"PE\0\0");
     let coff = pe + 4;
     img[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes()); // AMD64
-    img[coff + 2..coff + 4].copy_from_slice(&3u16.to_le_bytes()); // 3 sections
+    img[coff + 2..coff + 4].copy_from_slice(&4u16.to_le_bytes()); // 4 sections
     img[coff + 16..coff + 18].copy_from_slice(&240u16.to_le_bytes()); // OptionalHeader64 size
     img[coff + 18..coff + 20].copy_from_slice(&0x2022u16.to_le_bytes()); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL
 
@@ -53,10 +73,16 @@ fn build_pe64(text: &[u8], rdata: &[u8], reloc_rvas: &[u32]) -> Vec<u8> {
     img[opt + 24..opt + 32].copy_from_slice(&0x1_8000_0000u64.to_le_bytes()); // ImageBase
     img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
     img[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes()); // FileAlignment
-    img[opt + 56..opt + 60].copy_from_slice(&0x4000u32.to_le_bytes()); // SizeOfImage
+    img[opt + 56..opt + 60].copy_from_slice(&0x5000u32.to_le_bytes()); // SizeOfImage
     img[opt + 60..opt + 64].copy_from_slice(&0x400u32.to_le_bytes()); // SizeOfHeaders
     img[opt + 68..opt + 70].copy_from_slice(&3u16.to_le_bytes()); // Subsystem = CUI
     img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+
+    // Data directory 3: Exception Table (.pdata) (offset 112 + 3 * 8 = 136)
+    if !pdata.is_empty() {
+        img[opt + 136..opt + 140].copy_from_slice(&0x4000u32.to_le_bytes());
+        img[opt + 140..opt + 144].copy_from_slice(&(pdata.len() as u32).to_le_bytes());
+    }
 
     // Data directory 5: Base Relocation Table (offset 112 + 5 * 8 = 152)
     if !reloc.is_empty() {
@@ -93,10 +119,20 @@ fn build_pe64(text: &[u8], rdata: &[u8], reloc_rvas: &[u32]) -> Vec<u8> {
         reloc_size as u32,
         0x4200_0040,
     );
+    write_section(
+        &mut img[secs + 120..secs + 160],
+        b".pdata\0\0",
+        0x4000,
+        pdata.len() as u32,
+        pdata_raw as u32,
+        pdata_size as u32,
+        0x4000_0040,
+    );
 
     img[text_raw..text_raw + text.len()].copy_from_slice(text);
     img[rdata_raw..rdata_raw + rdata.len()].copy_from_slice(rdata);
     img[reloc_raw..reloc_raw + reloc.len()].copy_from_slice(&reloc);
+    img[pdata_raw..pdata_raw + pdata.len()].copy_from_slice(&pdata);
     img
 }
 
@@ -269,4 +305,59 @@ fn migrate_relocates_shifted_and_patched_function() {
     let hits = new_pat.scan_sections(&new_pe, &new_secs, Some(4));
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].rva, new_fn_rva);
+}
+
+#[test]
+fn pdata_clamps_sigmake_to_function_bounds() {
+    // Two identical short functions back-to-back (each 8 bytes long):
+    // sigmake must NOT spill into the 0xCC padding or next function.
+    let func = [0x48u8, 0x83, 0xEC, 0x28, 0x33, 0xC0, 0x48, 0x83, 0xC4, 0x28, 0xC3];
+    let mut text = vec![0xCCu8; 0x10];
+    let f1_start = 0x1010u32;
+    text.extend_from_slice(&func);
+    let f1_end = f1_start + func.len() as u32;
+    while text.len() < 0x30 {
+        text.push(0xCC);
+    }
+    let f2_start = 0x1030u32;
+    text.extend_from_slice(&func);
+    let f2_end = f2_start + func.len() as u32;
+
+    let pe = PeImage::parse(build_pe64_ex(&text, b"", &[], &[(f1_start, f1_end), (f2_start, f2_end)])).unwrap();
+    assert_eq!(pe.function_bounds(f1_start), Some((f1_start, f1_end)));
+    assert_eq!(pe.function_bounds(f1_start + 4), Some((f1_start, f1_end)));
+    assert!(pe.is_func_entry(f2_start));
+    assert!(!pe.is_func_entry(f2_start + 1));
+
+    let secs = pe.target_sections(None).unwrap();
+    let res = generate_signature(&pe, f1_start, &secs, &MakeOptions::default()).unwrap();
+    assert!(!res.unique);
+    assert_eq!(res.matches, 2);
+    assert!(res.pattern.len() <= func.len());
+}
+
+#[test]
+fn export_writers_emit_valid_ida_and_x64dbg_formats() {
+    let dir = std::env::temp_dir();
+    let ida_path = dir.join("sigcraft_test_labels.py");
+    let dbg_path = dir.join("sigcraft_test_labels.dd64");
+    let items = vec![(0x142A0u32, "FindTarget".to_string()), (0x2080u32, "Init".to_string())];
+
+    write_ida_script(&ida_path, &items).unwrap();
+    let ida_src = std::fs::read_to_string(&ida_path).unwrap();
+    assert!(ida_src.contains("ida_name.set_name(base + rva, name"));
+    assert!(ida_src.contains("(0x142A0, \"FindTarget\")"));
+
+    write_x64dbg_labels(&dbg_path, "Client.dll", &items).unwrap();
+    let dbg_src = std::fs::read_to_string(&dbg_path).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&dbg_src).unwrap();
+    let labels = v["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels[0]["module"], "client.dll");
+    assert_eq!(labels[0]["address"], "0x142A0");
+    assert_eq!(labels[0]["text"], "FindTarget");
+    assert_eq!(labels[0]["manual"], true);
+
+    let _ = std::fs::remove_file(ida_path);
+    let _ = std::fs::remove_file(dbg_path);
 }

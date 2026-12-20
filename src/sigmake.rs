@@ -40,7 +40,15 @@ pub fn generate_signature(
     let sec = pe
         .section_for_rva(rva)
         .ok_or_else(|| format!("RVA 0x{rva:X} does not belong to any section"))?;
-    let max_read = opts.max_bytes.saturating_add(16);
+    let mut max_read = opts.max_bytes.saturating_add(16);
+    let mut fn_limit = opts.max_bytes;
+    if let Some((_, fn_end)) = pe.function_bounds(rva) {
+        let avail = fn_end.saturating_sub(rva) as usize;
+        if avail >= opts.min_bytes {
+            max_read = max_read.min(avail);
+            fn_limit = fn_limit.min(avail);
+        }
+    }
     let data = pe
         .read_rva_from(rva, max_read)
         .ok_or_else(|| format!("failed to read bytes at RVA 0x{rva:X}"))?;
@@ -50,14 +58,14 @@ pub fn generate_signature(
 
     let mut decoder = Decoder::with_ip(pe.bitness(), data, rva as u64, DecoderOptions::NONE);
     let mut instr = Instruction::default();
-    let mut bytes = Vec::with_capacity(opts.max_bytes);
-    let mut mask = Vec::with_capacity(opts.max_bytes);
+    let mut bytes = Vec::with_capacity(fn_limit);
+    let mut mask = Vec::with_capacity(fn_limit);
     let mut instr_count = 0usize;
     let mut cur_off = 0usize;
 
     let mut best_unique: Option<(Pattern, usize)> = None;
 
-    while decoder.can_decode() && bytes.len() < opts.max_bytes {
+    while decoder.can_decode() && bytes.len() < fn_limit {
         decoder.decode_out(&mut instr);
         if instr.is_invalid() {
             break;

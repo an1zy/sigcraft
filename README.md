@@ -18,13 +18,13 @@
 
 ---
 
-Standalone CLI for checking, generating, and migrating PE32/PE64 byte signatures across builds without IDA Pro or x64dbg. Single static binary (~1.3 MB stripped).
+Standalone CLI for checking, generating, and migrating PE32/PE64 byte signatures across builds without IDA Pro or x64dbg. Single static binary (~1.1 MB stripped on MSVC).
 
 ## Commands
 
-- **`check`**: Validates every pattern in `sigs.toml` against a PE (`OK` / `DUP` / `MISS`), prints RVA and delta, exits `1` on broken or duplicated patterns (CI-friendly).
-- **`make`**: Generates the shortest unique signature at an RVA via `iced-x86` instruction decoding and `.reloc` base relocation table checks (wildcards branch targets, RIP-relative displacements, `disp32`, and relocated immediates; trims trailing wildcards).
-- **`migrate`**: Compares `old.dll` and `new.dll`. Relocates `MISS` and `DUP` entries using normalized opcode-skeleton n-grams, positional + LCS similarity, and referenced string anchors (`.rdata`/`.data` ASCII & UTF-16LE), then re-synthesizes and verifies a unique pattern in the new build. Low-confidence or ambiguous hits are reported as `CHECK` with candidates instead of guessing.
+- **`check`**: Validates every pattern in `sigs.toml` against a PE (`OK` / `DUP` / `MISS`), prints RVA and delta, exits `1` on broken or duplicated patterns (CI-friendly). Supports `--ida` and `--x64dbg` label export.
+- **`make`**: Generates the shortest unique signature at an RVA via `iced-x86` instruction decoding, `.reloc` base relocation checks, and PE64 `.pdata` function bounds (wildcards branch targets, RIP-relative displacements, `disp32`, and relocated immediates; never spills past the function end; trims trailing wildcards).
+- **`migrate`**: Compares `old.dll` and `new.dll`. Relocates `MISS` and `DUP` entries using normalized opcode-skeleton n-grams, positional + LCS similarity, string anchors (`.rdata`/`.data` ASCII & UTF-16LE), and PE64 `.pdata` function-entry snapping, then re-synthesizes and verifies a unique pattern in the new build. Low-confidence or ambiguous hits are reported as `CHECK` with candidates instead of guessing. Supports `--ida` and `--x64dbg` label export.
 - **`scan`**: Ad-hoc scan for IDA (`?`), x64dbg (`??`), compact hex, or `\x..|mask` patterns.
 - **`init`**: Creates a starter `sigs.toml`, optionally seeded from executable exports (`--from-exports`).
 
@@ -47,8 +47,8 @@ sigcraft init sigs.toml --from-exports old.dll --limit 20
 # Verify signatures against a build
 sigcraft check new.dll sigs.toml
 
-# Relocate broken/duplicated signatures and write updated TOML
-sigcraft migrate old.dll new.dll sigs.toml --write updated.toml
+# Relocate broken/duplicated signatures, save TOML, and export labels
+sigcraft migrate old.dll new.dll sigs.toml --write updated.toml --ida labels.py --x64dbg labels.dd64
 
 # Generate a single signature at an RVA
 sigcraft make app.dll 0x142A0 --fmt x64dbg
