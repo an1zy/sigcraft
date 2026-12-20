@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400">
+  <style>
+    .mono { font-family: "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+    .title { font-family: "JetBrains Mono", "Fira Code", Consolas, monospace; font-size: 12px; fill: #71717a; }
+    .prompt { fill: #71717a; }
+    .cmd { fill: #f4f4f5; font-weight: 600; }
+    .fg { fill: #d4d4d8; }
+    .dim { fill: #71717a; }
+    .ok { fill: #4ade80; font-weight: 600; }
+    .warn { fill: #eab308; font-weight: 600; }
+    .err { fill: #ef4444; font-weight: 600; }
+    .sep { fill: #27272a; }
+  </style>
+
+  <rect width="960" height="400" rx="10" fill="#09090b" stroke="#27272a" stroke-width="1"/>
+  <rect x="0" y="0" width="960" height="36" rx="10" fill="#18181b"/>
+  <rect x="0" y="20" width="960" height="16" fill="#18181b"/>
+  <line x1="0" y1="36" x2="960" y2="36" stroke="#27272a" stroke-width="1"/>
+
+  <circle cx="20" cy="18" r="5" fill="#3f3f46"/>
+  <circle cx="38" cy="18" r="5" fill="#3f3f46"/>
+  <circle cx="56" cy="18" r="5" fill="#3f3f46"/>
+  <text x="480" y="22" text-anchor="middle" class="title">sigcraft — kernelbase.dll</text>
+
+  <g class="mono" transform="translate(24, 66)">
+    <text y="0"><tspan class="prompt">$ </tspan><tspan class="cmd">sigcraft check kernelbase.dll sigs.toml</tspan></text>
+    <text y="26"><tspan class="ok">OK  </tspan><tspan class="fg">  GetApplicationUserModelId  rva=0x00003BB0  .text    </tspan><tspan class="dim">+0x0</tspan></text>
+    <text y="48"><tspan class="err">MISS</tspan><tspan class="fg">  PathCchStripPrefix_broken  0 matches</tspan></text>
+    <text y="70"><tspan class="warn">DUP </tspan><tspan class="fg">  StrChrW_dup                7 matches (0x5940, 0x5BE9, 0x2D14C)</tspan></text>
+    <text y="92" class="dim">summary: 1 ok, 1 dup, 1 miss (total 3)</text>
+
+    <line x1="0" y1="112" x2="912" y2="112" stroke="#18181b" stroke-width="1"/>
+
+    <text y="138"><tspan class="prompt">$ </tspan><tspan class="cmd">sigcraft migrate old.dll new.dll sigs.toml --write updated.toml</tspan></text>
+    <text y="164"><tspan class="ok">OK   </tspan><tspan class="fg"> GetApplicationUserModelId  0x00003BB0 -&gt; 0x00003BB0  </tspan><tspan class="dim">+0x0</tspan></text>
+    <text y="186"><tspan class="ok">FIXED</tspan><tspan class="fg"> PathCchStripPrefix_broken  0x00005840 -&gt; 0x00005840  </tspan><tspan class="dim">+0x0  (93%)  relocated via opcode skeleton</tspan></text>
+    <text y="206" class="dim">       new: 48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 41 56 48 83 EC 20 48 8B FA 48 8B D9 BE 01 00 00 00</text>
+    <text y="228"><tspan class="ok">FIXED</tspan><tspan class="fg"> StrChrW_dup                0x00005940 -&gt; 0x00005940  </tspan><tspan class="dim">+0x0  (93%)  was DUP (7), relocated via skeleton</tspan></text>
+    <text y="248" class="dim">       new: 48 85 C9 74 ? 0F B7 01 66 85 C0 74 ? 66 3B C2</text>
+    <text y="270" class="dim">summary: 1 ok, 2 fixed, 0 check, 0 lost (total 3)</text>
+
+    <line x1="0" y1="288" x2="912" y2="288" stroke="#18181b" stroke-width="1"/>
+
+    <text y="310"><tspan class="prompt">$ </tspan><tspan class="cmd">sigcraft make kernelbase.dll 0x5940 --fmt cpp</tspan></text>
+    <text y="330"><tspan class="ok">UNIQUE</tspan><tspan class="fg"> .text rva=0x00005940  16b (2wc, 6 ins)</tspan></text>
+  </g>
+</svg>

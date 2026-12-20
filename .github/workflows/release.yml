@@ -1,0 +1,30 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $name = "sigcraft-$tag-x86_64-windows.zip"
+          Compress-Archive -Path target/release/sigcraft.exe,README.md -DestinationPath $name
+          (Get-FileHash $name -Algorithm SHA256).Hash | Out-File "$name.sha256" -Encoding ascii
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            sigcraft-*.zip
+            sigcraft-*.zip.sha256
